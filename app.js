@@ -1,82 +1,24 @@
-import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
-pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
-
-const DOCS={
- general:{name:'비지정후원금 기탁서',files:['./templates/general.pdf']},
- designated:{name:'지정후원금 기탁서',files:['./templates/designated.pdf']},
- goods:{name:'현물 기탁신청서',files:['./templates/goods.pdf']},
- cms:{name:'CMS 후원',files:['./templates/general.pdf','./templates/cms.pdf']}
-};
-
-const $=id=>document.getElementById(id);
-const home=$('homeView'),editor=$('editorView'),pdfCanvas=$('pdfCanvas'),inkCanvas=$('inkCanvas'),pageBox=$('pageBox');
-const pctx=pdfCanvas.getContext('2d'),ictx=inkCanvas.getContext('2d');
-let currentType=null,pdfParts=[],pageMap=[],pageIndex=0,strokes=[],drawing=false,currentStroke=null,deferredPrompt=null;
-
-function status(t){$('status').textContent=t;}
-function setInkSize(w,h){inkCanvas.width=w;inkCanvas.height=h;inkCanvas.style.width=w+'px';inkCanvas.style.height=h+'px';pageBox.style.width=w+'px';pageBox.style.height=h+'px';}
-function clone(v){return JSON.parse(JSON.stringify(v));}
-
-async function loadDocument(type){
- currentType=type; pageIndex=0; pdfParts=[]; pageMap=[]; strokes=[];
- home.hidden=true;editor.hidden=false;status('원본 기탁서를 불러오는 중입니다.');
- try{
-   for(let fi=0;fi<DOCS[type].files.length;fi++){
-     const url=DOCS[type].files[fi];
-     const bytes=new Uint8Array(await (await fetch(url,{cache:'no-store'})).arrayBuffer());
-     const pdf=await pdfjsLib.getDocument({data:bytes}).promise;
-     pdfParts.push({url,bytes,pdf});
-     for(let p=1;p<=pdf.numPages;p++){pageMap.push({fi,page:p});strokes.push([]);}
-   }
-   await renderPage(); status('S펜으로 원본 서류의 빈칸에 직접 작성해 주세요.');
- }catch(e){console.error(e);status('원본 PDF를 찾을 수 없습니다. templates 폴더의 파일명을 확인해 주세요.');alert('기탁서 PDF 템플릿을 불러오지 못했습니다.\nREADME의 파일명대로 templates 폴더에 PDF를 넣어주세요.');}
-}
-
-async function renderPage(){
- if(!pageMap.length)return;
- const m=pageMap[pageIndex],page=await pdfParts[m.fi].pdf.getPage(m.page);
- const maxW=Math.min(window.innerWidth-34,1050); const natural=page.getViewport({scale:1}); const scale=Math.max(.6,Math.min(1.75,maxW/natural.width));
- const vp=page.getViewport({scale}); pdfCanvas.width=vp.width;pdfCanvas.height=vp.height;pdfCanvas.style.width=vp.width+'px';pdfCanvas.style.height=vp.height+'px';setInkSize(vp.width,vp.height);
- await page.render({canvasContext:pctx,viewport:vp}).promise; redraw(); $('pageLabel').textContent=`${pageIndex+1} / ${pageMap.length}`;$('prevBtn').disabled=pageIndex===0;$('nextBtn').disabled=pageIndex===pageMap.length-1;
-}
-
-function redraw(){ictx.clearRect(0,0,inkCanvas.width,inkCanvas.height);ictx.lineCap='round';ictx.lineJoin='round';for(const s of strokes[pageIndex]||[]) drawStroke(s,false);}
-function drawStroke(s,live){if(!s.points.length)return;ictx.beginPath();const first=s.points[0];ictx.moveTo(first.x*inkCanvas.width,first.y*inkCanvas.height);for(let i=1;i<s.points.length;i++){const p=s.points[i];ictx.lineTo(p.x*inkCanvas.width,p.y*inkCanvas.height);}ictx.strokeStyle='#111';ictx.lineWidth=s.size*(live && s.pressure?Math.max(.7,s.pressure*1.7):1);ictx.stroke();}
-function pos(e){const r=inkCanvas.getBoundingClientRect();return {x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,pressure:e.pressure||.5};}
-inkCanvas.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.isPrimary===false)return; e.preventDefault();inkCanvas.setPointerCapture(e.pointerId);drawing=true;const p=pos(e);currentStroke={size:+$('penSize').value,pressure:p.pressure,points:[p]};strokes[pageIndex].push(currentStroke);});
-inkCanvas.addEventListener('pointermove',e=>{if(!drawing)return;e.preventDefault();const p=pos(e);currentStroke.points.push(p);redraw();});
-function end(e){if(!drawing)return;drawing=false;currentStroke=null;try{inkCanvas.releasePointerCapture(e.pointerId)}catch{}}
-inkCanvas.addEventListener('pointerup',end);inkCanvas.addEventListener('pointercancel',end);
-
-$('undoBtn').onclick=()=>{strokes[pageIndex]?.pop();redraw();};
-$('clearBtn').onclick=()=>{if(confirm('현재 페이지에 작성한 필기를 모두 지울까요?')){strokes[pageIndex]=[];redraw();}};
-$('prevBtn').onclick=async()=>{if(pageIndex>0){pageIndex--;await renderPage();}};
-$('nextBtn').onclick=async()=>{if(pageIndex<pageMap.length-1){pageIndex++;await renderPage();}};
-$('backBtn').onclick=()=>{if(confirm('작성 중인 내용을 종료할까요? 저장되지 않은 필기는 사라집니다.')){editor.hidden=true;home.hidden=false;}};
-
-async function createOverlayPng(pageStrokes,width,height){
- const c=document.createElement('canvas');c.width=Math.round(width);c.height=Math.round(height);const x=c.getContext('2d');x.lineCap='round';x.lineJoin='round';x.strokeStyle='#111';
- for(const s of pageStrokes){if(!s.points.length)continue;x.beginPath();x.moveTo(s.points[0].x*c.width,s.points[0].y*c.height);for(let i=1;i<s.points.length;i++)x.lineTo(s.points[i].x*c.width,s.points[i].y*c.height);x.lineWidth=s.size*1.35;x.stroke();}
- return new Uint8Array(await (await fetch(c.toDataURL('image/png'))).arrayBuffer());
-}
-
-$('saveBtn').onclick=async()=>{
- if(!window.PDFLib){alert('PDF 저장 라이브러리를 아직 불러오지 못했습니다. 인터넷 연결 후 다시 시도해 주세요.');return;}
- const btn=$('saveBtn');btn.disabled=true;status('필기 내용을 원본 PDF에 합치는 중입니다...');
- try{
-   const {PDFDocument}=window.PDFLib; const out=await PDFDocument.create(); let globalPage=0;
-   for(const part of pdfParts){
-     const src=await PDFDocument.load(part.bytes); const copied=await out.copyPages(src,src.getPageIndices());
-     for(const pg of copied){out.addPage(pg); const {width,height}=pg.getSize();const pngBytes=await createOverlayPng(strokes[globalPage]||[],width,height);const img=await out.embedPng(pngBytes);pg.drawImage(img,{x:0,y:0,width,height});globalPage++;}
-   }
-   out.setTitle(`남양주시장애인복지관 ${DOCS[currentType].name}`);out.setCreator('남양주시장애인복지관 전자 기탁서');
-   const bytes=await out.save();const blob=new Blob([bytes],{type:'application/pdf'});const url=URL.createObjectURL(blob);const a=document.createElement('a');const d=new Date();const ds=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;a.href=url;a.download=`${ds}_${DOCS[currentType].name.replaceAll(' ','_')}.pdf`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);status('완료되었습니다. 작성된 PDF가 기기에 저장되었습니다.');
- }catch(e){console.error(e);alert('PDF 저장 중 오류가 발생했습니다.');status('저장 오류가 발생했습니다.');}
- finally{btn.disabled=false;}
-};
-
-document.querySelectorAll('.doc-card').forEach(b=>b.onclick=()=>loadDocument(b.dataset.type));
-window.addEventListener('resize',()=>{if(!editor.hidden&&pageMap.length)renderPage();});
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;$('installBtn').hidden=false;});
-$('installBtn').onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;$('installBtn').hidden=true;};
-if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js'));
+import * as pdfjs from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
+pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
+const $=id=>document.getElementById(id),docs={general:['general.pdf'],designated:['designated.pdf'],goods:['goods.pdf'],cms:['general.pdf','cms.pdf']};
+let parts=[],pages=[],marks=[],i=0,active=null,strokes=[],working=null,pen=false,stream=null,camera=false,photos=[],busy=false;
+const pad=$('pad'),pc=pad.getContext('2d');
+// Per-page guidance is in percentages of displayed PDF width and height; staff can adjust these values.
+const GUIDE={general:[[19,7,27,5,'기부자 성명'],[57,7,39,5,'사업자번호/주민번호'],[18,15,78,3,'주소'],[18,19,28,4,'대표자'],[62,19,33,4,'담당자/연락처'],[18,23,35,4,'기탁구분'],[60,23,34,4,'이메일'],[18,27,20,3,'기부금액'],[55,27,21,3,'입금일'],[80,27,17,3,'입금자명'],[48,32,48,4,'날짜 및 서명'],[68,59,28,3,'개인정보 동의 선택'],[68,71,28,3,'제3자 제공 동의 선택'],[68,80,28,3,'고유식별번호 동의 선택'],[68,89,28,3,'고유식별번호 제공 동의 선택'],[43,94,53,3,'최종 서명']],designated:[[19,7,27,5,'기부자 성명'],[57,7,39,5,'사업자번호/주민번호'],[18,15,78,3,'주소'],[18,19,28,4,'대표자'],[62,19,33,4,'담당자/연락처'],[18,23,77,5,'후원금 사용 방법'],[18,28,20,3,'기부금액'],[53,28,22,3,'입금일'],[80,28,17,3,'입금자명'],[48,32,48,4,'날짜 및 서명'],[68,59,28,3,'개인정보 동의 선택'],[68,71,28,3,'제3자 제공 동의 선택'],[68,80,28,3,'고유식별번호 동의 선택'],[68,89,28,3,'고유식별번호 제공 동의 선택'],[43,94,53,3,'최종 서명']],cms:[]};
+function toast(t){$('hint').textContent=t}function label(){return pages[i]?.file==='cms.pdf'?'cms':pages[i]?.file==='designated.pdf'?'designated':pages[i]?.file==='goods.pdf'?'goods':'general'}
+async function openDoc(key){if(key==='goods'){alert('현물 기탁신청서는 HWP 원본만 제공되어 PDF 변환이 필요합니다. 한글에서 PDF로 저장한 파일을 templates/goods.pdf에 추가한 뒤 이용할 수 있습니다.');return}if(key==='cms'&&!confirm('첨부된 CMS 이용 신규신청서는 금융결제원 기관용 신청서입니다. 후원자용 신청서가 아닙니다. 문서 구조 확인용으로 계속할까요?'))return;parts=[];pages=[];marks=[];i=0;photos=[];camera=false;for(const file of docs[key]){const r=await fetch('./templates/'+file);if(!r.ok)throw new Error(file+' 원본 PDF 누락');const bytes=new Uint8Array(await r.arrayBuffer());const pdf=await pdfjs.getDocument({data:bytes.slice()}).promise;parts.push({file,bytes,pdf});for(let n=1;n<=pdf.numPages;n++){pages.push({file,pdf,n});marks.push([])}}$('landing').hidden=true;$('workspace').hidden=false;$('home').hidden=false;await render();$('consent').showModal()}
+async function render(){if(!pages.length)return;let idx=i,m=pages[idx],page=await m.pdf.getPage(m.n),base=page.getViewport({scale:1});let scale=Math.min(1.65,(Math.min(window.innerWidth-40,1020))/base.width),vp=page.getViewport({scale});const c=$('pdf');c.width=vp.width;c.height=vp.height;$('ink').width=vp.width;$('ink').height=vp.height;$('paper').style.width=vp.width+'px';$('paper').style.height=vp.height+'px';await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;if(idx!==i)return;drawMarks();$('counter').textContent=`${i+1} / ${pages.length} · ${m.file}`;$('prev').disabled=i===0;$('next').disabled=i===pages.length-1;const g=$('guides');g.replaceChildren();let specs=(GUIDE[label()]||[]);if(m.n!==1)specs=[];specs.forEach(([x,y,w,h,name],j)=>{const b=document.createElement('button');b.className='guide'+(marks[i].some(a=>a.guide===j)?' done':'');Object.assign(b.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'});b.textContent=marks[i].some(a=>a.guide===j)?'✓ '+name:name;b.onclick=()=>edit({x:x/100,y:y/100,w:w/100,h:h/100,guide:j,name});g.append(b)});g.onclick=e=>{if(e.target!==g)return;const rect=g.getBoundingClientRect(),x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;edit({x:Math.max(0,Math.min(x,.72)),y:Math.max(0,Math.min(y,.94)),w:.23,h:.045,guide:-1,name:'선택 위치에 자필 작성'})}}
+function drawMarks(){const c=$('ink'),ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);marks[i].forEach(m=>{const img=new Image();img.onload=()=>{if(m.page!==i)return;ctx.drawImage(img,m.x*c.width,m.y*c.height,m.w*c.width,m.h*c.height)};img.src=m.data})}
+function edit(rect){active=rect;strokes=[];$('fieldName').textContent=rect.name;pc.clearRect(0,0,pad.width,pad.height);$('writeDialog').showModal()}
+function point(e){const r=pad.getBoundingClientRect();return [(e.clientX-r.left)*pad.width/r.width,(e.clientY-r.top)*pad.height/r.height]}
+function redrawPad(){pc.clearRect(0,0,pad.width,pad.height);pc.strokeStyle='#151515';pc.lineWidth=3.4;pc.lineCap='round';pc.lineJoin='round';for(let s of strokes){pc.beginPath();s.forEach(([x,y],k)=>k?pc.lineTo(x,y):pc.moveTo(x,y));if(s.length===1){pc.lineTo(s[0][0]+.1,s[0][1]+.1)}pc.stroke()}}
+pad.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&window.PointerEvent&&e.isPrimary===false)return;e.preventDefault();pad.setPointerCapture(e.pointerId);pen=true;working=[point(e)];strokes.push(working);redrawPad()});pad.addEventListener('pointermove',e=>{if(!pen)return;e.preventDefault();working.push(point(e));redrawPad()});['pointerup','pointercancel'].forEach(t=>pad.addEventListener(t,()=>{if(pen){pen=false;working=null}}));$('padUndo').onclick=()=>{strokes.pop();redrawPad()};$('padClear').onclick=()=>{strokes=[];redrawPad()};$('closeDialog').onclick=()=>$('writeDialog').close();
+function trimmedData(){const temp=document.createElement('canvas');temp.width=pad.width;temp.height=pad.height;const ctx=temp.getContext('2d');ctx.drawImage(pad,0,0);const d=ctx.getImageData(0,0,temp.width,temp.height).data;let l=temp.width,r=0,t=temp.height,b=0;for(let y=0;y<temp.height;y++)for(let x=0;x<temp.width;x++)if(d[(y*temp.width+x)*4+3]){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}if(r<l)return null;const out=document.createElement('canvas');out.width=r-l+17;out.height=b-t+17;out.getContext('2d').drawImage(temp,l,t,r-l+1,b-t+1,8,8,r-l+1,b-t+1);return out.toDataURL('image/png')}
+$('padDone').onclick=async()=>{const data=trimmedData();if(!data){alert('자필 내용을 작성해 주세요.');return}marks[i].push({...active,data,page:i});$('writeDialog').close();await render();if(camera&&photos.length===0)await snap()};
+$('prev').onclick=async()=>{if(i>0){i--;await render()}};$('next').onclick=async()=>{if(i<pages.length-1){i++;await render()}};$('undo').onclick=async()=>{marks[i].pop();await render()};$('clear').onclick=async()=>{if(confirm('현재 페이지의 자필 내용을 모두 지울까요?')){marks[i]=[];await render()}};
+$('withoutCamera').onclick=()=>$('consent').close();$('withCamera').onclick=async()=>{if(!$('agree').checked){alert('촬영 안내를 확인하고 동의 여부를 선택해 주세요.');return}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});$('video').srcObject=stream;await $('video').play();camera=true;$('consent').close();toast('전면 카메라 동의 완료. 작성 확인 사진은 서류와 별도 저장됩니다.')}catch(e){alert('카메라 권한을 사용할 수 없습니다. 촬영 없이 서류를 작성할 수 있습니다.')}};
+async function snap(){if(!camera||!stream)return;let v=$('video');if(!v.videoWidth)return;const c=document.createElement('canvas');c.width=640;c.height=Math.round(640*v.videoHeight/v.videoWidth);c.getContext('2d').drawImage(v,0,0,c.width,c.height);photos.push({data:c.toDataURL('image/jpeg',.82),date:new Date().toLocaleString('ko-KR')})}
+function stopCamera(){stream?.getTracks().forEach(t=>t.stop());stream=null;camera=false}
+const dl=(bytes,name,type='application/pdf')=>{const url=URL.createObjectURL(new Blob([bytes],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)};
+async function save(){if(busy)return;busy=true;$('save').disabled=$('save2').disabled=true;try{if(camera)await snap();const {PDFDocument}=PDFLib;const out=await PDFDocument.create();let p=0;for(const part of parts){const src=await PDFDocument.load(part.bytes),copied=await out.copyPages(src,src.getPageIndices());for(const page of copied){out.addPage(page);const {width,height}=page.getSize();for(const m of marks[p]){let dat=Uint8Array.from(atob(m.data.split(',')[1]),c=>c.charCodeAt(0)),img=await out.embedPng(dat);page.drawImage(img,{x:m.x*width,y:height-(m.y+m.h)*height,width:m.w*width,height:m.h*height})}p++}}const date=new Date().toISOString().slice(0,10).replaceAll('-','');dl(await out.save(),date+'_전자기탁서.pdf');if(photos.length){const proof=await PDFDocument.create();for(const photo of photos){const page=proof.addPage([595,842]);const jpg=await proof.embedJpg(Uint8Array.from(atob(photo.data.split(',')[1]),c=>c.charCodeAt(0)));const dim=jpg.scale(Math.min(515/jpg.width,640/jpg.height));page.drawImage(jpg,{x:40,y:140,width:dim.width,height:dim.height});page.drawText('Capture: '+photo.date,{x:40,y:100,size:11});}dl(await proof.save(),date+'_작성확인사진_별도보관.pdf')}toast('PDF 다운로드를 요청했습니다. 기기 다운로드 폴더에서 파일 1~2개의 저장 여부를 확인하세요.');stopCamera()}catch(e){console.error(e);alert('저장 실패: '+e.message)}finally{busy=false;$('save').disabled=$('save2').disabled=false}}
+$('save').onclick=save;$('save2').onclick=save;$('home').onclick=()=>{if(!confirm('처음으로 돌아가면 현재 작성 내용이 사라집니다. 계속할까요?'))return;stopCamera();pages=[];marks=[];photos=[];$('landing').hidden=false;$('workspace').hidden=true;$('home').hidden=true};document.querySelectorAll('[data-doc]').forEach(b=>b.onclick=()=>openDoc(b.dataset.doc).catch(e=>alert('서류 열기 실패: '+e.message)));window.addEventListener('resize',()=>{if(!$('workspace').hidden)render()});if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(console.error);
