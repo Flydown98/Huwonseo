@@ -3,8 +3,8 @@ import * as pdfjs from './vendor/pdf.min.mjs';
 pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
-const DRAFT_KEY = 'huwonseo-draft-v4';
-const DRAFT_VERSION = 4;
+const DRAFT_KEY = 'huwonseo-draft-v5';
+const DRAFT_VERSION = 5;
 
 const DOCS = {
   general: ['general.pdf'],
@@ -72,6 +72,8 @@ let photos = [];
 let busy = false;
 let dirty = false;
 let renderSequence = 0;
+let inkPointerId = null;
+let inkStroke = null;
 
 const pad = $('pad');
 const padContext = pad.getContext('2d');
@@ -187,7 +189,7 @@ async function openDoc(doc) {
   $('workspace').hidden = false;
   $('home').hidden = false;
   await render();
-  $('consent').showModal();
+  toast('PDF 위에 S펜으로 바로 작성하세요. 손가락 터치는 필기로 입력되지 않습니다.');
 }
 
 async function render() {
@@ -221,45 +223,6 @@ async function render() {
 
   const guideLayer = $('guides');
   guideLayer.replaceChildren();
-  let specs = GUIDE[currentPageLabel()] || [];
-  if (selected.number !== 1) specs = [];
-
-  specs.forEach(([x, y, width, height, name], guideIndex) => {
-    const completed = marks[pageIndex].some((mark) => mark.guide === guideIndex);
-    const button = document.createElement('button');
-    button.className = `guide${completed ? ' done' : ''}`;
-    Object.assign(button.style, {
-      left: `${x}%`,
-      top: `${y}%`,
-      width: `${width}%`,
-      height: `${height}%`,
-    });
-    button.textContent = completed ? `✓ ${name}` : name;
-    button.onclick = () => editField({
-      x: x / 100,
-      y: y / 100,
-      width: width / 100,
-      height: height / 100,
-      guide: guideIndex,
-      name,
-    });
-    guideLayer.append(button);
-  });
-
-  guideLayer.onclick = (event) => {
-    if (event.target !== guideLayer) return;
-    const rect = guideLayer.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-    editField({
-      x: Math.max(0, Math.min(x, 0.72)),
-      y: Math.max(0, Math.min(y, 0.94)),
-      width: 0.23,
-      height: 0.045,
-      guide: -1,
-      name: '선택 위치에 자필 작성',
-    });
-  };
 }
 
 function loadImage(source) {
@@ -276,19 +239,91 @@ async function drawMarks(selectedIndex, sequence) {
   const context = canvas.getContext('2d');
   context.clearRect(0, 0, canvas.width, canvas.height);
   const pageMarks = marks[selectedIndex] || [];
-  const images = await Promise.all(pageMarks.map((mark) => loadImage(mark.data)));
+  const imageMarks = pageMarks.filter((mark) => mark.type !== 'stroke' && mark.data);
+  const images = await Promise.all(imageMarks.map((mark) => loadImage(mark.data)));
   if (sequence !== renderSequence || selectedIndex !== pageIndex) return;
 
-  pageMarks.forEach((mark, index) => {
-    context.drawImage(
-      images[index],
-      mark.x * canvas.width,
-      mark.y * canvas.height,
-      mark.width * canvas.width,
-      mark.height * canvas.height,
-    );
+  let imageIndex = 0;
+  pageMarks.forEach((mark) => {
+    if (mark.type === 'stroke') {
+      drawInkStroke(context, mark, canvas.width, canvas.height);
+      return;
+    }
+    if (!mark.data) return;
+    context.drawImage(images[imageIndex], mark.x * canvas.width, mark.y * canvas.height,
+      mark.width * canvas.width, mark.height * canvas.height);
+    imageIndex += 1;
   });
 }
+
+function drawInkStroke(context, stroke, width, height) {
+  const points = stroke.points || [];
+  if (!points.length) return;
+  context.strokeStyle = '#151515';
+  context.fillStyle = '#151515';
+  context.lineWidth = Math.max(1.8, width * (stroke.width || 0.0024));
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  if (points.length === 1) {
+    context.beginPath();
+    context.arc(points[0][0] * width, points[0][1] * height, context.lineWidth / 2, 0, Math.PI * 2);
+    context.fill();
+    return;
+  }
+  context.beginPath();
+  context.moveTo(points[0][0] * width, points[0][1] * height);
+  for (let index = 1; index < points.length; index += 1) {
+    context.lineTo(points[index][0] * width, points[index][1] * height);
+  }
+  context.stroke();
+}
+
+function inkPoint(event) {
+  const rect = $('ink').getBoundingClientRect();
+  return [
+    Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+  ];
+}
+
+$('ink').addEventListener('pointerdown', (event) => {
+  if (event.pointerType === 'touch' || inkPointerId !== null) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  event.preventDefault();
+  inkPointerId = event.pointerId;
+  $('ink').setPointerCapture?.(event.pointerId);
+  inkStroke = { type: 'stroke', width: 0.0024, points: [inkPoint(event)] };
+  marks[pageIndex].push(inkStroke);
+  drawInkStroke($('ink').getContext('2d'), inkStroke, $('ink').width, $('ink').height);
+});
+
+$('ink').addEventListener('pointermove', (event) => {
+  if (event.pointerId !== inkPointerId || !inkStroke) return;
+  event.preventDefault();
+  const events = event.getCoalescedEvents?.() || [event];
+  for (const item of events) inkStroke.points.push(inkPoint(item));
+  const context = $('ink').getContext('2d');
+  context.clearRect(0, 0, $('ink').width, $('ink').height);
+  for (const mark of marks[pageIndex]) {
+    if (mark.type === 'stroke') drawInkStroke(context, mark, $('ink').width, $('ink').height);
+  }
+});
+
+function finishInkStroke(event) {
+  if (event.pointerId !== inkPointerId) return;
+  event.preventDefault();
+  inkPointerId = null;
+  inkStroke = null;
+  dirty = true;
+  saveDraft();
+}
+
+$('ink').addEventListener('pointerup', finishInkStroke);
+$('ink').addEventListener('pointercancel', finishInkStroke);
+$('ink').addEventListener('lostpointercapture', () => {
+  inkPointerId = null;
+  inkStroke = null;
+});
 
 function editField(field) {
   activeField = field;
@@ -531,9 +566,7 @@ function dataUrlToBytes(dataUrl) {
 }
 
 function incompleteGuideNames() {
-  const specs = GUIDE[currentDoc === 'cms' ? 'general' : currentDoc] || [];
-  const completed = new Set((marks[0] || []).map((mark) => mark.guide));
-  return specs.filter((_, index) => !completed.has(index)).map((spec) => spec[4]);
+  return [];
 }
 
 function downloadTimestamp() {
@@ -567,7 +600,7 @@ async function save() {
   try {
     if (!window.PDFLib) throw new Error('PDF 생성 라이브러리를 불러오지 못했습니다.');
     if (cameraEnabled) await snap();
-    const { PDFDocument } = window.PDFLib;
+    const { PDFDocument, rgb } = window.PDFLib;
     const output = await PDFDocument.create();
     let outputPageIndex = 0;
 
@@ -581,6 +614,26 @@ async function save() {
         const pageMarks = marks[outputPageIndex] || [];
 
         for (const mark of pageMarks) {
+          if (mark.type === 'stroke') {
+            const points = mark.points || [];
+            if (points.length === 1) {
+              outputPage.drawCircle({
+                x: points[0][0] * width,
+                y: height - points[0][1] * height,
+                size: Math.max(0.8, width * (mark.width || 0.0024) / 2),
+                color: rgb(0.08, 0.08, 0.08),
+              });
+            }
+            for (let index = 1; index < points.length; index += 1) {
+              outputPage.drawLine({
+                start: { x: points[index - 1][0] * width, y: height - points[index - 1][1] * height },
+                end: { x: points[index][0] * width, y: height - points[index][1] * height },
+                thickness: Math.max(1.2, width * (mark.width || 0.0024)),
+                color: rgb(0.08, 0.08, 0.08),
+              });
+            }
+            continue;
+          }
           const image = await output.embedPng(dataUrlToBytes(mark.data));
           outputPage.drawImage(image, {
             x: mark.x * width,

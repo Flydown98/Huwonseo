@@ -1,4 +1,4 @@
-const CACHE = 'huwonseo-v5';
+const CACHE = 'huwonseo-v6';
 const CORE = [
   './',
   './index.html',
