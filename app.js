@@ -1,24 +1,679 @@
-import * as pdfjs from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
-pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
-const $=id=>document.getElementById(id),docs={general:['general.pdf'],designated:['designated.pdf'],goods:['goods.pdf'],cms:['general.pdf','cms.pdf']};
-let parts=[],pages=[],marks=[],i=0,active=null,strokes=[],working=null,pen=false,stream=null,camera=false,photos=[],busy=false;
-const pad=$('pad'),pc=pad.getContext('2d');
-// Per-page guidance is in percentages of displayed PDF width and height; staff can adjust these values.
-const GUIDE={general:[[19,7,27,5,'기부자 성명'],[57,7,39,5,'사업자번호/주민번호'],[18,15,78,3,'주소'],[18,19,28,4,'대표자'],[62,19,33,4,'담당자/연락처'],[18,23,35,4,'기탁구분'],[60,23,34,4,'이메일'],[18,27,20,3,'기부금액'],[55,27,21,3,'입금일'],[80,27,17,3,'입금자명'],[48,32,48,4,'날짜 및 서명'],[68,59,28,3,'개인정보 동의 선택'],[68,71,28,3,'제3자 제공 동의 선택'],[68,80,28,3,'고유식별번호 동의 선택'],[68,89,28,3,'고유식별번호 제공 동의 선택'],[43,94,53,3,'최종 서명']],designated:[[19,7,27,5,'기부자 성명'],[57,7,39,5,'사업자번호/주민번호'],[18,15,78,3,'주소'],[18,19,28,4,'대표자'],[62,19,33,4,'담당자/연락처'],[18,23,77,5,'후원금 사용 방법'],[18,28,20,3,'기부금액'],[53,28,22,3,'입금일'],[80,28,17,3,'입금자명'],[48,32,48,4,'날짜 및 서명'],[68,59,28,3,'개인정보 동의 선택'],[68,71,28,3,'제3자 제공 동의 선택'],[68,80,28,3,'고유식별번호 동의 선택'],[68,89,28,3,'고유식별번호 제공 동의 선택'],[43,94,53,3,'최종 서명']],cms:[]};
-function toast(t){$('hint').textContent=t}function label(){return pages[i]?.file==='cms.pdf'?'cms':pages[i]?.file==='designated.pdf'?'designated':pages[i]?.file==='goods.pdf'?'goods':'general'}
-async function openDoc(key){if(key==='goods'){alert('현물 기탁신청서는 HWP 원본만 제공되어 PDF 변환이 필요합니다. 한글에서 PDF로 저장한 파일을 templates/goods.pdf에 추가한 뒤 이용할 수 있습니다.');return}if(key==='cms'&&!confirm('첨부된 CMS 이용 신규신청서는 금융결제원 기관용 신청서입니다. 후원자용 신청서가 아닙니다. 문서 구조 확인용으로 계속할까요?'))return;parts=[];pages=[];marks=[];i=0;photos=[];camera=false;for(const file of docs[key]){const r=await fetch('./templates/'+file);if(!r.ok)throw new Error(file+' 원본 PDF 누락');const bytes=new Uint8Array(await r.arrayBuffer());const pdf=await pdfjs.getDocument({data:bytes.slice()}).promise;parts.push({file,bytes,pdf});for(let n=1;n<=pdf.numPages;n++){pages.push({file,pdf,n});marks.push([])}}$('landing').hidden=true;$('workspace').hidden=false;$('home').hidden=false;await render();$('consent').showModal()}
-async function render(){if(!pages.length)return;let idx=i,m=pages[idx],page=await m.pdf.getPage(m.n),base=page.getViewport({scale:1});let scale=Math.min(1.65,(Math.min(window.innerWidth-40,1020))/base.width),vp=page.getViewport({scale});const c=$('pdf');c.width=vp.width;c.height=vp.height;$('ink').width=vp.width;$('ink').height=vp.height;$('paper').style.width=vp.width+'px';$('paper').style.height=vp.height+'px';await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;if(idx!==i)return;drawMarks();$('counter').textContent=`${i+1} / ${pages.length} · ${m.file}`;$('prev').disabled=i===0;$('next').disabled=i===pages.length-1;const g=$('guides');g.replaceChildren();let specs=(GUIDE[label()]||[]);if(m.n!==1)specs=[];specs.forEach(([x,y,w,h,name],j)=>{const b=document.createElement('button');b.className='guide'+(marks[i].some(a=>a.guide===j)?' done':'');Object.assign(b.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'});b.textContent=marks[i].some(a=>a.guide===j)?'✓ '+name:name;b.onclick=()=>edit({x:x/100,y:y/100,w:w/100,h:h/100,guide:j,name});g.append(b)});g.onclick=e=>{if(e.target!==g)return;const rect=g.getBoundingClientRect(),x=(e.clientX-rect.left)/rect.width,y=(e.clientY-rect.top)/rect.height;edit({x:Math.max(0,Math.min(x,.72)),y:Math.max(0,Math.min(y,.94)),w:.23,h:.045,guide:-1,name:'선택 위치에 자필 작성'})}}
-function drawMarks(){const c=$('ink'),ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);marks[i].forEach(m=>{const img=new Image();img.onload=()=>{if(m.page!==i)return;ctx.drawImage(img,m.x*c.width,m.y*c.height,m.w*c.width,m.h*c.height)};img.src=m.data})}
-function edit(rect){active=rect;strokes=[];$('fieldName').textContent=rect.name;pc.clearRect(0,0,pad.width,pad.height);$('writeDialog').showModal()}
-function point(e){const r=pad.getBoundingClientRect();return [(e.clientX-r.left)*pad.width/r.width,(e.clientY-r.top)*pad.height/r.height]}
-function redrawPad(){pc.clearRect(0,0,pad.width,pad.height);pc.strokeStyle='#151515';pc.lineWidth=3.4;pc.lineCap='round';pc.lineJoin='round';for(let s of strokes){pc.beginPath();s.forEach(([x,y],k)=>k?pc.lineTo(x,y):pc.moveTo(x,y));if(s.length===1){pc.lineTo(s[0][0]+.1,s[0][1]+.1)}pc.stroke()}}
-pad.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&window.PointerEvent&&e.isPrimary===false)return;e.preventDefault();pad.setPointerCapture(e.pointerId);pen=true;working=[point(e)];strokes.push(working);redrawPad()});pad.addEventListener('pointermove',e=>{if(!pen)return;e.preventDefault();working.push(point(e));redrawPad()});['pointerup','pointercancel'].forEach(t=>pad.addEventListener(t,()=>{if(pen){pen=false;working=null}}));$('padUndo').onclick=()=>{strokes.pop();redrawPad()};$('padClear').onclick=()=>{strokes=[];redrawPad()};$('closeDialog').onclick=()=>$('writeDialog').close();
-function trimmedData(){const temp=document.createElement('canvas');temp.width=pad.width;temp.height=pad.height;const ctx=temp.getContext('2d');ctx.drawImage(pad,0,0);const d=ctx.getImageData(0,0,temp.width,temp.height).data;let l=temp.width,r=0,t=temp.height,b=0;for(let y=0;y<temp.height;y++)for(let x=0;x<temp.width;x++)if(d[(y*temp.width+x)*4+3]){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}if(r<l)return null;const out=document.createElement('canvas');out.width=r-l+17;out.height=b-t+17;out.getContext('2d').drawImage(temp,l,t,r-l+1,b-t+1,8,8,r-l+1,b-t+1);return out.toDataURL('image/png')}
-$('padDone').onclick=async()=>{const data=trimmedData();if(!data){alert('자필 내용을 작성해 주세요.');return}marks[i].push({...active,data,page:i});$('writeDialog').close();await render();if(camera&&photos.length===0)await snap()};
-$('prev').onclick=async()=>{if(i>0){i--;await render()}};$('next').onclick=async()=>{if(i<pages.length-1){i++;await render()}};$('undo').onclick=async()=>{marks[i].pop();await render()};$('clear').onclick=async()=>{if(confirm('현재 페이지의 자필 내용을 모두 지울까요?')){marks[i]=[];await render()}};
-$('withoutCamera').onclick=()=>$('consent').close();$('withCamera').onclick=async()=>{if(!$('agree').checked){alert('촬영 안내를 확인하고 동의 여부를 선택해 주세요.');return}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});$('video').srcObject=stream;await $('video').play();camera=true;$('consent').close();toast('전면 카메라 동의 완료. 작성 확인 사진은 서류와 별도 저장됩니다.')}catch(e){alert('카메라 권한을 사용할 수 없습니다. 촬영 없이 서류를 작성할 수 있습니다.')}};
-async function snap(){if(!camera||!stream)return;let v=$('video');if(!v.videoWidth)return;const c=document.createElement('canvas');c.width=640;c.height=Math.round(640*v.videoHeight/v.videoWidth);c.getContext('2d').drawImage(v,0,0,c.width,c.height);photos.push({data:c.toDataURL('image/jpeg',.82),date:new Date().toLocaleString('ko-KR')})}
-function stopCamera(){stream?.getTracks().forEach(t=>t.stop());stream=null;camera=false}
-const dl=(bytes,name,type='application/pdf')=>{const url=URL.createObjectURL(new Blob([bytes],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)};
-async function save(){if(busy)return;busy=true;$('save').disabled=$('save2').disabled=true;try{if(camera)await snap();const {PDFDocument}=PDFLib;const out=await PDFDocument.create();let p=0;for(const part of parts){const src=await PDFDocument.load(part.bytes),copied=await out.copyPages(src,src.getPageIndices());for(const page of copied){out.addPage(page);const {width,height}=page.getSize();for(const m of marks[p]){let dat=Uint8Array.from(atob(m.data.split(',')[1]),c=>c.charCodeAt(0)),img=await out.embedPng(dat);page.drawImage(img,{x:m.x*width,y:height-(m.y+m.h)*height,width:m.w*width,height:m.h*height})}p++}}const date=new Date().toISOString().slice(0,10).replaceAll('-','');dl(await out.save(),date+'_전자기탁서.pdf');if(photos.length){const proof=await PDFDocument.create();for(const photo of photos){const page=proof.addPage([595,842]);const jpg=await proof.embedJpg(Uint8Array.from(atob(photo.data.split(',')[1]),c=>c.charCodeAt(0)));const dim=jpg.scale(Math.min(515/jpg.width,640/jpg.height));page.drawImage(jpg,{x:40,y:140,width:dim.width,height:dim.height});page.drawText('Capture: '+photo.date,{x:40,y:100,size:11});}dl(await proof.save(),date+'_작성확인사진_별도보관.pdf')}toast('PDF 다운로드를 요청했습니다. 기기 다운로드 폴더에서 파일 1~2개의 저장 여부를 확인하세요.');stopCamera()}catch(e){console.error(e);alert('저장 실패: '+e.message)}finally{busy=false;$('save').disabled=$('save2').disabled=false}}
-$('save').onclick=save;$('save2').onclick=save;$('home').onclick=()=>{if(!confirm('처음으로 돌아가면 현재 작성 내용이 사라집니다. 계속할까요?'))return;stopCamera();pages=[];marks=[];photos=[];$('landing').hidden=false;$('workspace').hidden=true;$('home').hidden=true};document.querySelectorAll('[data-doc]').forEach(b=>b.onclick=()=>openDoc(b.dataset.doc).catch(e=>alert('서류 열기 실패: '+e.message)));window.addEventListener('resize',()=>{if(!$('workspace').hidden)render()});if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(console.error);
+import * as pdfjs from './vendor/pdf.min.mjs';
+
+pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
+
+const $ = (id) => document.getElementById(id);
+const DRAFT_KEY = 'huwonseo-draft-v4';
+const DRAFT_VERSION = 4;
+
+const DOCS = {
+  general: ['general.pdf'],
+  designated: ['designated.pdf'],
+  cms: ['general.pdf', 'cms.pdf'],
+};
+
+const DOC_NAMES = {
+  general: '비지정후원금',
+  designated: '지정후원금',
+  cms: '비지정후원금_CMS',
+};
+
+// 안내 영역은 PDF 너비와 높이에 대한 백분율입니다.
+const GUIDE = {
+  general: [
+    [20, 9.4, 29, 2.8, '기부자 성명'],
+    [66, 9.4, 28, 2.8, '사업자번호/주민번호'],
+    [20, 17, 74, 2.1, '주소'],
+    [20, 19.2, 29, 3.4, '대표자'],
+    [66, 19.2, 28, 3.4, '담당자/연락처'],
+    [20, 22.7, 29, 3.6, '기탁구분'],
+    [66, 22.7, 28, 3.6, '이메일'],
+    [20, 26.4, 17, 2, '기부금액'],
+    [49.5, 26.4, 16, 2, '입금일'],
+    [76, 26.4, 18, 2, '입금자명'],
+    [48, 29.3, 46, 4.8, '날짜 및 서명'],
+    [59, 57.1, 35, 2.4, '개인정보 동의 선택'],
+    [59, 67.8, 35, 2.4, '제3자 제공 동의 선택'],
+    [59, 77.2, 35, 2.4, '고유식별번호 동의 선택'],
+    [59, 86.6, 35, 2.4, '고유식별번호 제공 동의 선택'],
+    [40, 92.2, 54, 3.6, '최종 서명'],
+  ],
+  designated: [
+    [20, 9.4, 29, 2.8, '기부자 성명'],
+    [66, 9.4, 28, 2.8, '사업자번호/주민번호'],
+    [20, 17, 74, 2.1, '주소'],
+    [20, 19.2, 29, 3.3, '대표자'],
+    [66, 19.2, 28, 3.3, '담당자/연락처'],
+    [20, 22.6, 74, 5.1, '후원금 사용 방법'],
+    [20, 27.9, 17, 2, '기부금액'],
+    [49.5, 27.9, 16, 2, '입금일'],
+    [76, 27.9, 18, 2, '입금자명'],
+    [48, 30.1, 46, 4.2, '날짜 및 서명'],
+    [59, 57.1, 35, 2.4, '개인정보 동의 선택'],
+    [59, 67.8, 35, 2.4, '제3자 제공 동의 선택'],
+    [59, 77.2, 35, 2.4, '고유식별번호 동의 선택'],
+    [59, 86.6, 35, 2.4, '고유식별번호 제공 동의 선택'],
+    [40, 92.2, 54, 3.6, '최종 서명'],
+  ],
+};
+
+let currentDoc = null;
+let parts = [];
+let pages = [];
+let marks = [];
+let pageIndex = 0;
+let activeField = null;
+let strokes = [];
+let workingStroke = null;
+let activePointerId = null;
+let stream = null;
+let cameraEnabled = false;
+let photos = [];
+let busy = false;
+let dirty = false;
+let renderSequence = 0;
+
+const pad = $('pad');
+const padContext = pad.getContext('2d');
+
+function toast(message) {
+  $('hint').textContent = message;
+}
+
+function markCount() {
+  return marks.reduce((sum, pageMarks) => sum + pageMarks.length, 0);
+}
+
+function currentPageLabel() {
+  const file = pages[pageIndex]?.file;
+  if (file === 'designated.pdf') return 'designated';
+  if (file === 'goods.pdf') return 'goods';
+  if (file === 'cms.pdf') return 'cms';
+  return 'general';
+}
+
+function setDraftStatus(message) {
+  $('draftStatus').textContent = message;
+}
+
+function saveDraft() {
+  if (!currentDoc || !markCount()) {
+    sessionStorage.removeItem(DRAFT_KEY);
+    setDraftStatus('작성 내용은 이 탭에 임시 저장되며, PDF 저장 또는 처음으로 이동하면 삭제됩니다.');
+    return;
+  }
+
+  try {
+    const savedAt = new Date();
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+      version: DRAFT_VERSION,
+      doc: currentDoc,
+      pageIndex,
+      marks,
+      savedAt: savedAt.toISOString(),
+    }));
+    setDraftStatus(`이 탭에 임시 저장됨 · ${savedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`);
+  } catch (error) {
+    console.error(error);
+    setDraftStatus('임시 저장 공간이 부족합니다. 작성 완료 후 바로 PDF를 저장해 주세요.');
+  }
+}
+
+function clearDraft() {
+  sessionStorage.removeItem(DRAFT_KEY);
+  setDraftStatus('임시 저장 내용이 삭제되었습니다.');
+}
+
+function restoreDraftIfAvailable(doc) {
+  let draft;
+  try {
+    draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+  } catch {
+    sessionStorage.removeItem(DRAFT_KEY);
+    return false;
+  }
+
+  const valid = draft
+    && draft.version === DRAFT_VERSION
+    && draft.doc === doc
+    && Array.isArray(draft.marks)
+    && draft.marks.length === marks.length;
+
+  if (!valid) return false;
+
+  const time = new Date(draft.savedAt).toLocaleString('ko-KR');
+  if (!confirm(`${time}에 임시 저장된 작성 내용이 있습니다. 이어서 작성할까요?`)) {
+    sessionStorage.removeItem(DRAFT_KEY);
+    return false;
+  }
+
+  marks = draft.marks;
+  pageIndex = Math.max(0, Math.min(Number(draft.pageIndex) || 0, pages.length - 1));
+  dirty = true;
+  setDraftStatus(`임시 저장본을 복구했습니다 · ${time}`);
+  return true;
+}
+
+async function openDoc(doc) {
+  if (!DOCS[doc]) {
+    alert('이 서류는 올바른 PDF 양식을 준비한 뒤 사용할 수 있습니다.');
+    return;
+  }
+
+  stopCamera();
+  currentDoc = doc;
+  parts = [];
+  pages = [];
+  marks = [];
+  pageIndex = 0;
+  photos = [];
+  dirty = false;
+
+  for (const file of DOCS[doc]) {
+    const response = await fetch(`./templates/${file}`);
+    if (!response.ok) throw new Error(`${file} 원본 PDF가 없습니다.`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    parts.push({ file, bytes, pdf });
+
+    for (let number = 1; number <= pdf.numPages; number += 1) {
+      pages.push({ file, pdf, number });
+      marks.push([]);
+    }
+  }
+
+  restoreDraftIfAvailable(doc);
+  $('landing').hidden = true;
+  $('workspace').hidden = false;
+  $('home').hidden = false;
+  await render();
+  $('consent').showModal();
+}
+
+async function render() {
+  if (!pages.length) return;
+
+  const sequence = ++renderSequence;
+  const selectedIndex = pageIndex;
+  const selected = pages[selectedIndex];
+  const page = await selected.pdf.getPage(selected.number);
+  const baseViewport = page.getViewport({ scale: 1 });
+  const maxWidth = Math.min(window.innerWidth - 40, 1020);
+  const scale = Math.min(1.65, maxWidth / baseViewport.width);
+  const viewport = page.getViewport({ scale });
+  const pdfCanvas = $('pdf');
+  const inkCanvas = $('ink');
+
+  pdfCanvas.width = viewport.width;
+  pdfCanvas.height = viewport.height;
+  inkCanvas.width = viewport.width;
+  inkCanvas.height = viewport.height;
+  $('paper').style.width = `${viewport.width}px`;
+  $('paper').style.height = `${viewport.height}px`;
+
+  await page.render({ canvasContext: pdfCanvas.getContext('2d'), viewport }).promise;
+  if (sequence !== renderSequence || selectedIndex !== pageIndex) return;
+
+  await drawMarks(selectedIndex, sequence);
+  $('counter').textContent = `${pageIndex + 1} / ${pages.length} · ${selected.file}`;
+  $('prev').disabled = pageIndex === 0;
+  $('next').disabled = pageIndex === pages.length - 1;
+
+  const guideLayer = $('guides');
+  guideLayer.replaceChildren();
+  let specs = GUIDE[currentPageLabel()] || [];
+  if (selected.number !== 1) specs = [];
+
+  specs.forEach(([x, y, width, height, name], guideIndex) => {
+    const completed = marks[pageIndex].some((mark) => mark.guide === guideIndex);
+    const button = document.createElement('button');
+    button.className = `guide${completed ? ' done' : ''}`;
+    Object.assign(button.style, {
+      left: `${x}%`,
+      top: `${y}%`,
+      width: `${width}%`,
+      height: `${height}%`,
+    });
+    button.textContent = completed ? `✓ ${name}` : name;
+    button.onclick = () => editField({
+      x: x / 100,
+      y: y / 100,
+      width: width / 100,
+      height: height / 100,
+      guide: guideIndex,
+      name,
+    });
+    guideLayer.append(button);
+  });
+
+  guideLayer.onclick = (event) => {
+    if (event.target !== guideLayer) return;
+    const rect = guideLayer.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    const y = (event.clientY - rect.top) / rect.height;
+    editField({
+      x: Math.max(0, Math.min(x, 0.72)),
+      y: Math.max(0, Math.min(y, 0.94)),
+      width: 0.23,
+      height: 0.045,
+      guide: -1,
+      name: '선택 위치에 자필 작성',
+    });
+  };
+}
+
+function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = reject;
+    image.src = source;
+  });
+}
+
+async function drawMarks(selectedIndex, sequence) {
+  const canvas = $('ink');
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  const pageMarks = marks[selectedIndex] || [];
+  const images = await Promise.all(pageMarks.map((mark) => loadImage(mark.data)));
+  if (sequence !== renderSequence || selectedIndex !== pageIndex) return;
+
+  pageMarks.forEach((mark, index) => {
+    context.drawImage(
+      images[index],
+      mark.x * canvas.width,
+      mark.y * canvas.height,
+      mark.width * canvas.width,
+      mark.height * canvas.height,
+    );
+  });
+}
+
+function editField(field) {
+  activeField = field;
+  strokes = [];
+  workingStroke = null;
+  activePointerId = null;
+  $('fieldName').textContent = field.name;
+  padContext.clearRect(0, 0, pad.width, pad.height);
+  $('writeDialog').showModal();
+}
+
+function point(event) {
+  const rect = pad.getBoundingClientRect();
+  return [
+    Math.max(0, Math.min(pad.width, (event.clientX - rect.left) * pad.width / rect.width)),
+    Math.max(0, Math.min(pad.height, (event.clientY - rect.top) * pad.height / rect.height)),
+  ];
+}
+
+function redrawPad() {
+  padContext.clearRect(0, 0, pad.width, pad.height);
+  padContext.strokeStyle = '#151515';
+  padContext.lineWidth = 3.4;
+  padContext.lineCap = 'round';
+  padContext.lineJoin = 'round';
+
+  for (const stroke of strokes) {
+    padContext.beginPath();
+    stroke.forEach(([x, y], index) => {
+      if (index) padContext.lineTo(x, y);
+      else padContext.moveTo(x, y);
+    });
+    if (stroke.length === 1) padContext.lineTo(stroke[0][0] + 0.1, stroke[0][1] + 0.1);
+    padContext.stroke();
+  }
+}
+
+pad.addEventListener('pointerdown', (event) => {
+  if (event.pointerType === 'touch' || activePointerId !== null) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  event.preventDefault();
+  activePointerId = event.pointerId;
+  pad.setPointerCapture?.(event.pointerId);
+  workingStroke = [point(event)];
+  strokes.push(workingStroke);
+  redrawPad();
+});
+
+pad.addEventListener('pointermove', (event) => {
+  if (event.pointerId !== activePointerId || !workingStroke) return;
+  event.preventDefault();
+  const events = event.getCoalescedEvents?.() || [event];
+  for (const item of events) workingStroke.push(point(item));
+  redrawPad();
+});
+
+function endStroke(event) {
+  if (event.pointerId !== activePointerId) return;
+  event.preventDefault();
+  activePointerId = null;
+  workingStroke = null;
+}
+
+pad.addEventListener('pointerup', endStroke);
+pad.addEventListener('pointercancel', endStroke);
+pad.addEventListener('lostpointercapture', () => {
+  activePointerId = null;
+  workingStroke = null;
+});
+
+$('padUndo').onclick = () => {
+  strokes.pop();
+  redrawPad();
+};
+
+$('padClear').onclick = () => {
+  strokes = [];
+  redrawPad();
+};
+
+$('closeDialog').onclick = () => $('writeDialog').close();
+
+function trimmedData() {
+  const temporary = document.createElement('canvas');
+  temporary.width = pad.width;
+  temporary.height = pad.height;
+  const context = temporary.getContext('2d');
+  context.drawImage(pad, 0, 0);
+  const pixels = context.getImageData(0, 0, temporary.width, temporary.height).data;
+  let left = temporary.width;
+  let right = -1;
+  let top = temporary.height;
+  let bottom = -1;
+
+  for (let y = 0; y < temporary.height; y += 1) {
+    for (let x = 0; x < temporary.width; x += 1) {
+      if (pixels[(y * temporary.width + x) * 4 + 3]) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+    }
+  }
+
+  if (right < left) return null;
+  const output = document.createElement('canvas');
+  output.width = right - left + 17;
+  output.height = bottom - top + 17;
+  output.getContext('2d').drawImage(
+    temporary,
+    left,
+    top,
+    right - left + 1,
+    bottom - top + 1,
+    8,
+    8,
+    right - left + 1,
+    bottom - top + 1,
+  );
+  return output.toDataURL('image/png');
+}
+
+$('padDone').onclick = async () => {
+  const data = trimmedData();
+  if (!data) {
+    alert('자필 내용을 작성해 주세요.');
+    return;
+  }
+
+  if (activeField.guide >= 0) {
+    marks[pageIndex] = marks[pageIndex].filter((mark) => mark.guide !== activeField.guide);
+  }
+  marks[pageIndex].push({ ...activeField, data, page: pageIndex });
+  dirty = true;
+  saveDraft();
+  $('writeDialog').close();
+  await render();
+  if (cameraEnabled && photos.length === 0) await snap();
+};
+
+$('prev').onclick = async () => {
+  if (pageIndex <= 0) return;
+  pageIndex -= 1;
+  saveDraft();
+  await render();
+};
+
+$('next').onclick = async () => {
+  if (pageIndex >= pages.length - 1) return;
+  pageIndex += 1;
+  saveDraft();
+  await render();
+};
+
+$('undo').onclick = async () => {
+  if (!marks[pageIndex]?.length) {
+    toast('현재 페이지에 취소할 필기가 없습니다.');
+    return;
+  }
+  marks[pageIndex].pop();
+  dirty = true;
+  saveDraft();
+  await render();
+};
+
+$('clear').onclick = async () => {
+  if (!marks[pageIndex]?.length) {
+    toast('현재 페이지에 지울 필기가 없습니다.');
+    return;
+  }
+  if (!confirm('현재 페이지의 모든 필기를 지울까요?')) return;
+  marks[pageIndex] = [];
+  dirty = true;
+  saveDraft();
+  await render();
+};
+
+$('withoutCamera').onclick = () => $('consent').close();
+
+$('withCamera').onclick = async () => {
+  if (!$('agree').checked) {
+    alert('촬영 안내를 확인하고 동의란을 선택해 주세요.');
+    return;
+  }
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('카메라 API를 지원하지 않습니다.');
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user' },
+      audio: false,
+    });
+    $('video').srcObject = stream;
+    await $('video').play();
+    cameraEnabled = true;
+    $('consent').close();
+    toast('전면 카메라 사용에 동의했습니다. 사진은 별도 PDF로 기기에만 저장됩니다.');
+  } catch (error) {
+    console.error(error);
+    alert('카메라를 사용할 수 없습니다. 촬영 없이 서류를 작성합니다.');
+    stopCamera();
+    $('consent').close();
+  }
+};
+
+async function snap() {
+  if (!cameraEnabled || !stream) return;
+  const video = $('video');
+  if (!video.videoWidth || photos.length >= 2) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = Math.round(640 * video.videoHeight / video.videoWidth);
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  photos.push({
+    data: canvas.toDataURL('image/jpeg', 0.82),
+    date: new Date().toLocaleString('ko-KR'),
+  });
+}
+
+function stopCamera() {
+  stream?.getTracks().forEach((track) => track.stop());
+  stream = null;
+  cameraEnabled = false;
+  $('video').srcObject = null;
+}
+
+function triggerDownload(bytes, name, type = 'application/pdf') {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+function dataUrlToBytes(dataUrl) {
+  return Uint8Array.from(atob(dataUrl.split(',')[1]), (character) => character.charCodeAt(0));
+}
+
+function incompleteGuideNames() {
+  const specs = GUIDE[currentDoc === 'cms' ? 'general' : currentDoc] || [];
+  const completed = new Set((marks[0] || []).map((mark) => mark.guide));
+  return specs.filter((_, index) => !completed.has(index)).map((spec) => spec[4]);
+}
+
+function downloadTimestamp() {
+  const now = new Date();
+  const date = now.toISOString().slice(0, 10).replaceAll('-', '');
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join('');
+  return `${date}_${time}`;
+}
+
+async function save() {
+  if (busy) return;
+  if (!markCount()) {
+    alert('작성된 내용이 없습니다. 안내 칸을 눌러 내용을 작성해 주세요.');
+    return;
+  }
+
+  const missing = incompleteGuideNames();
+  if (missing.length) {
+    const preview = missing.slice(0, 5).join(', ');
+    const more = missing.length > 5 ? ` 외 ${missing.length - 5}개` : '';
+    if (!confirm(`아직 작성하지 않은 안내 칸이 있습니다.\n${preview}${more}\n\n그래도 PDF를 저장할까요?`)) return;
+  }
+
+  busy = true;
+  $('save').disabled = true;
+  $('save2').disabled = true;
+  toast('PDF를 만들고 있습니다. 잠시 기다려 주세요.');
+
+  try {
+    if (!window.PDFLib) throw new Error('PDF 생성 라이브러리를 불러오지 못했습니다.');
+    if (cameraEnabled) await snap();
+    const { PDFDocument } = window.PDFLib;
+    const output = await PDFDocument.create();
+    let outputPageIndex = 0;
+
+    for (const part of parts) {
+      const source = await PDFDocument.load(part.bytes);
+      const copiedPages = await output.copyPages(source, source.getPageIndices());
+
+      for (const outputPage of copiedPages) {
+        output.addPage(outputPage);
+        const { width, height } = outputPage.getSize();
+        const pageMarks = marks[outputPageIndex] || [];
+
+        for (const mark of pageMarks) {
+          const image = await output.embedPng(dataUrlToBytes(mark.data));
+          outputPage.drawImage(image, {
+            x: mark.x * width,
+            y: height - (mark.y + mark.height) * height,
+            width: mark.width * width,
+            height: mark.height * height,
+          });
+        }
+        outputPageIndex += 1;
+      }
+    }
+
+    const timestamp = downloadTimestamp();
+    triggerDownload(
+      await output.save(),
+      `${timestamp}_${DOC_NAMES[currentDoc] || '전자기탁서'}_기탁서.pdf`,
+    );
+
+    if (photos.length) {
+      const proof = await PDFDocument.create();
+      for (const photo of photos) {
+        const proofPage = proof.addPage([595, 842]);
+        const image = await proof.embedJpg(dataUrlToBytes(photo.data));
+        const dimensions = image.scale(Math.min(515 / image.width, 640 / image.height));
+        proofPage.drawImage(image, {
+          x: 40,
+          y: 140,
+          width: dimensions.width,
+          height: dimensions.height,
+        });
+        proofPage.drawText(`Capture: ${photo.date}`, { x: 40, y: 100, size: 11 });
+      }
+      triggerDownload(await proof.save(), `${timestamp}_작성확인사진_별도보관.pdf`);
+    }
+
+    dirty = false;
+    clearDraft();
+    stopCamera();
+    toast(`PDF 다운로드를 시작했습니다. 다운로드 폴더에서 ${photos.length ? '2개 파일' : '파일'}이 저장되었는지 확인하세요.`);
+  } catch (error) {
+    console.error(error);
+    alert(`저장 실패: ${error.message}`);
+    toast('PDF 저장에 실패했습니다. 작성 내용은 이 탭의 임시 저장본에 남아 있습니다.');
+    saveDraft();
+  } finally {
+    busy = false;
+    $('save').disabled = false;
+    $('save2').disabled = false;
+  }
+}
+
+$('save').onclick = save;
+$('save2').onclick = save;
+
+$('home').onclick = () => {
+  if (markCount() && !confirm('처음으로 돌아가면 현재 작성 내용과 임시 저장본이 삭제됩니다. 계속할까요?')) return;
+  stopCamera();
+  clearDraft();
+  currentDoc = null;
+  parts = [];
+  pages = [];
+  marks = [];
+  photos = [];
+  pageIndex = 0;
+  dirty = false;
+  $('landing').hidden = false;
+  $('workspace').hidden = true;
+  $('home').hidden = true;
+};
+
+document.querySelectorAll('[data-doc]').forEach((button) => {
+  if (button.disabled) return;
+  button.onclick = () => openDoc(button.dataset.doc).catch((error) => {
+    console.error(error);
+    alert(`서류 열기 실패: ${error.message}`);
+  });
+});
+
+let resizeTimer;
+window.addEventListener('resize', () => {
+  if ($('workspace').hidden) return;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => render().catch(console.error), 150);
+});
+
+window.addEventListener('beforeunload', (event) => {
+  if (!dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
+window.addEventListener('pagehide', stopCamera);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(console.error);
+}
