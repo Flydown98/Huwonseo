@@ -5,6 +5,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
 const $ = (id) => document.getElementById(id);
 const DRAFT_KEY = 'huwonseo-draft-v5';
 const DRAFT_VERSION = 5;
+const DRAFT_HELP = '필기는 이 탭에 임시 저장됩니다. PDF 파일을 확인한 뒤 임시본을 지울 수 있습니다.';
 
 const DOCS = {
   general: ['general.pdf'],
@@ -74,6 +75,7 @@ let dirty = false;
 let renderSequence = 0;
 let inkPointerId = null;
 let inkStroke = null;
+let renderedPageIndex = null;
 
 const pad = $('pad');
 const padContext = pad.getContext('2d');
@@ -99,9 +101,10 @@ function setDraftStatus(message) {
 }
 
 function saveDraft() {
+  if (!dirty) return;
   if (!currentDoc || !markCount()) {
     sessionStorage.removeItem(DRAFT_KEY);
-    setDraftStatus('작성 내용은 이 탭에 임시 저장되며, PDF 저장 또는 처음으로 이동하면 삭제됩니다.');
+    setDraftStatus(DRAFT_HELP);
     return;
   }
 
@@ -196,6 +199,7 @@ async function render() {
   if (!pages.length) return;
 
   const sequence = ++renderSequence;
+  renderedPageIndex = null;
   const selectedIndex = pageIndex;
   const selected = pages[selectedIndex];
   const page = await selected.pdf.getPage(selected.number);
@@ -206,17 +210,21 @@ async function render() {
   const pdfCanvas = $('pdf');
   const inkCanvas = $('ink');
 
-  pdfCanvas.width = viewport.width;
-  pdfCanvas.height = viewport.height;
-  inkCanvas.width = viewport.width;
-  inkCanvas.height = viewport.height;
-  $('paper').style.width = `${viewport.width}px`;
-  $('paper').style.height = `${viewport.height}px`;
+  const preview = document.createElement('canvas');
+  preview.width = viewport.width;
+  preview.height = viewport.height;
+  await page.render({ canvasContext: preview.getContext('2d'), viewport }).promise;
+  if (sequence !== renderSequence || selectedIndex !== pageIndex || !currentDoc) return;
 
-  await page.render({ canvasContext: pdfCanvas.getContext('2d'), viewport }).promise;
-  if (sequence !== renderSequence || selectedIndex !== pageIndex) return;
+  pdfCanvas.width = inkCanvas.width = preview.width;
+  pdfCanvas.height = inkCanvas.height = preview.height;
+  pdfCanvas.getContext('2d').drawImage(preview, 0, 0);
+  $('paper').style.width = `${preview.width}px`;
+  $('paper').style.height = `${preview.height}px`;
 
   await drawMarks(selectedIndex, sequence);
+  if (sequence !== renderSequence || selectedIndex !== pageIndex || !currentDoc) return;
+  renderedPageIndex = selectedIndex;
   $('counter').textContent = `${pageIndex + 1} / ${pages.length} · ${selected.file}`;
   $('prev').disabled = pageIndex === 0;
   $('next').disabled = pageIndex === pages.length - 1;
@@ -281,13 +289,14 @@ function drawInkStroke(context, stroke, width, height) {
 function inkPoint(event) {
   const rect = $('ink').getBoundingClientRect();
   return [
-    Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-    Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
-  ];
+    (event.clientX - rect.left) / rect.width,
+    (event.clientY - rect.top) / rect.height,
+  ].map((value) => Math.round(Math.max(0, Math.min(1, value)) * 10000) / 10000);
 }
 
 $('ink').addEventListener('pointerdown', (event) => {
-  if (event.pointerType === 'touch' || inkPointerId !== null) return;
+  if (busy || renderedPageIndex !== pageIndex || inkPointerId !== null) return;
+  if (event.pointerType === 'touch') return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   event.preventDefault();
   inkPointerId = event.pointerId;
@@ -297,33 +306,43 @@ $('ink').addEventListener('pointerdown', (event) => {
   drawInkStroke($('ink').getContext('2d'), inkStroke, $('ink').width, $('ink').height);
 });
 
+function extendInkStroke(events) {
+  const canvas = $('ink');
+  const segment = [inkStroke.points.at(-1)];
+  for (const event of events) {
+    const point = inkPoint(event);
+    const [x, y] = segment.at(-1);
+    if (point[0] !== x || point[1] !== y) segment.push(point);
+  }
+  if (segment.length === 1) return;
+  inkStroke.points.push(...segment.slice(1));
+  drawInkStroke(canvas.getContext('2d'), { ...inkStroke, points: segment }, canvas.width, canvas.height);
+}
+
 $('ink').addEventListener('pointermove', (event) => {
   if (event.pointerId !== inkPointerId || !inkStroke) return;
   event.preventDefault();
-  const events = event.getCoalescedEvents?.() || [event];
-  for (const item of events) inkStroke.points.push(inkPoint(item));
-  const context = $('ink').getContext('2d');
-  context.clearRect(0, 0, $('ink').width, $('ink').height);
-  for (const mark of marks[pageIndex]) {
-    if (mark.type === 'stroke') drawInkStroke(context, mark, $('ink').width, $('ink').height);
-  }
+  const events = event.getCoalescedEvents?.();
+  extendInkStroke(events?.length ? events : [event]);
 });
 
 function finishInkStroke(event) {
   if (event.pointerId !== inkPointerId) return;
-  event.preventDefault();
+  if (event.type === 'pointerup') extendInkStroke([event]);
   inkPointerId = null;
   inkStroke = null;
+  markEdited();
+}
+
+function markEdited() {
   dirty = true;
+  $('confirmSaved').hidden = true;
   saveDraft();
 }
 
 $('ink').addEventListener('pointerup', finishInkStroke);
 $('ink').addEventListener('pointercancel', finishInkStroke);
-$('ink').addEventListener('lostpointercapture', () => {
-  inkPointerId = null;
-  inkStroke = null;
-});
+$('ink').addEventListener('lostpointercapture', finishInkStroke);
 
 function editField(field) {
   activeField = field;
@@ -458,14 +477,14 @@ $('padDone').onclick = async () => {
     marks[pageIndex] = marks[pageIndex].filter((mark) => mark.guide !== activeField.guide);
   }
   marks[pageIndex].push({ ...activeField, data, page: pageIndex });
-  dirty = true;
-  saveDraft();
+  markEdited();
   $('writeDialog').close();
   await render();
   if (cameraEnabled && photos.length === 0) await snap();
 };
 
 $('prev').onclick = async () => {
+  if (busy || inkPointerId !== null) return;
   if (pageIndex <= 0) return;
   pageIndex -= 1;
   saveDraft();
@@ -473,6 +492,7 @@ $('prev').onclick = async () => {
 };
 
 $('next').onclick = async () => {
+  if (busy || inkPointerId !== null) return;
   if (pageIndex >= pages.length - 1) return;
   pageIndex += 1;
   saveDraft();
@@ -480,25 +500,25 @@ $('next').onclick = async () => {
 };
 
 $('undo').onclick = async () => {
+  if (busy || inkPointerId !== null) return;
   if (!marks[pageIndex]?.length) {
     toast('현재 페이지에 취소할 필기가 없습니다.');
     return;
   }
   marks[pageIndex].pop();
-  dirty = true;
-  saveDraft();
+  markEdited();
   await render();
 };
 
 $('clear').onclick = async () => {
+  if (busy || inkPointerId !== null) return;
   if (!marks[pageIndex]?.length) {
     toast('현재 페이지에 지울 필기가 없습니다.');
     return;
   }
   if (!confirm('현재 페이지의 모든 필기를 지울까요?')) return;
   marks[pageIndex] = [];
-  dirty = true;
-  saveDraft();
+  markEdited();
   await render();
 };
 
@@ -565,13 +585,11 @@ function dataUrlToBytes(dataUrl) {
   return Uint8Array.from(atob(dataUrl.split(',')[1]), (character) => character.charCodeAt(0));
 }
 
-function incompleteGuideNames() {
-  return [];
-}
-
 function downloadTimestamp() {
   const now = new Date();
-  const date = now.toISOString().slice(0, 10).replaceAll('-', '');
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join('');
   const time = [now.getHours(), now.getMinutes(), now.getSeconds()]
     .map((value) => String(value).padStart(2, '0'))
     .join('');
@@ -579,20 +597,15 @@ function downloadTimestamp() {
 }
 
 async function save() {
-  if (busy) return;
+  if (busy || inkPointerId !== null) return;
   if (!markCount()) {
-    alert('작성된 내용이 없습니다. 안내 칸을 눌러 내용을 작성해 주세요.');
+    alert('작성된 내용이 없습니다. PDF 위에 S펜으로 작성해 주세요.');
     return;
   }
 
-  const missing = incompleteGuideNames();
-  if (missing.length) {
-    const preview = missing.slice(0, 5).join(', ');
-    const more = missing.length > 5 ? ` 외 ${missing.length - 5}개` : '';
-    if (!confirm(`아직 작성하지 않은 안내 칸이 있습니다.\n${preview}${more}\n\n그래도 PDF를 저장할까요?`)) return;
-  }
-
   busy = true;
+  $('confirmSaved').hidden = true;
+  $('home').disabled = true;
   $('save').disabled = true;
   $('save2').disabled = true;
   toast('PDF를 만들고 있습니다. 잠시 기다려 주세요.');
@@ -647,10 +660,8 @@ async function save() {
     }
 
     const timestamp = downloadTimestamp();
-    triggerDownload(
-      await output.save(),
-      `${timestamp}_${DOC_NAMES[currentDoc] || '전자기탁서'}_기탁서.pdf`,
-    );
+    const documentBytes = await output.save();
+    let proofBytes;
 
     if (photos.length) {
       const proof = await PDFDocument.create();
@@ -666,20 +677,24 @@ async function save() {
         });
         proofPage.drawText(`Capture: ${photo.date}`, { x: 40, y: 100, size: 11 });
       }
-      triggerDownload(await proof.save(), `${timestamp}_작성확인사진_별도보관.pdf`);
+      proofBytes = await proof.save();
     }
 
-    dirty = false;
-    clearDraft();
+    triggerDownload(documentBytes, `${timestamp}_${DOC_NAMES[currentDoc]}_기탁서.pdf`);
+    if (proofBytes) triggerDownload(proofBytes, `${timestamp}_작성확인사진_별도보관.pdf`);
+
     stopCamera();
-    toast(`PDF 다운로드를 시작했습니다. 다운로드 폴더에서 ${photos.length ? '2개 파일' : '파일'}이 저장되었는지 확인하세요.`);
+    toast(`PDF 다운로드를 요청했습니다. 태블릿의 다운로드 목록에서 ${proofBytes ? '두 파일을' : '파일을'} 확인해 주세요. 파일이 없으면 ‘PDF 다운로드’를 눌러 다시 시도할 수 있습니다.`);
+    $('confirmSaved').hidden = false;
+    $('confirmSaved').focus();
   } catch (error) {
     console.error(error);
     alert(`저장 실패: ${error.message}`);
-    toast('PDF 저장에 실패했습니다. 작성 내용은 이 탭의 임시 저장본에 남아 있습니다.');
+    toast('PDF를 만들거나 다운로드를 요청하지 못했습니다. 다시 시도해 주세요.');
     saveDraft();
   } finally {
     busy = false;
+    $('home').disabled = false;
     $('save').disabled = false;
     $('save2').disabled = false;
   }
@@ -688,11 +703,23 @@ async function save() {
 $('save').onclick = save;
 $('save2').onclick = save;
 
+$('confirmSaved').onclick = () => {
+  clearDraft();
+  dirty = false;
+  photos = [];
+  $('confirmSaved').hidden = true;
+  toast('PDF 파일 확인을 완료했습니다.');
+};
+
 $('home').onclick = () => {
-  if (markCount() && !confirm('처음으로 돌아가면 현재 작성 내용과 임시 저장본이 삭제됩니다. 계속할까요?')) return;
+  if (busy || inkPointerId !== null) return;
+  if (dirty && markCount() && !confirm('처음으로 돌아가면 현재 작성 내용과 임시 저장본이 삭제됩니다. 계속할까요?')) return;
   stopCamera();
   clearDraft();
   currentDoc = null;
+  renderSequence += 1;
+  renderedPageIndex = null;
+  $('confirmSaved').hidden = true;
   parts = [];
   pages = [];
   marks = [];
@@ -716,7 +743,9 @@ let resizeTimer;
 window.addEventListener('resize', () => {
   if ($('workspace').hidden) return;
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => render().catch(console.error), 150);
+  resizeTimer = setTimeout(() => {
+    if (inkPointerId === null) render().catch(console.error);
+  }, 150);
 });
 
 window.addEventListener('beforeunload', (event) => {

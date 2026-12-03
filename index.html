@@ -20,7 +20,7 @@
 
     <main id="landing">
       <h1>후원 서류 작성</h1>
-      <p>서류를 선택한 뒤 PDF 종이 위에 S펜으로 바로 작성하세요. 필기는 저장한 PDF에 그대로 합쳐집니다.</p>
+      <p>서류를 선택한 뒤 PDF 종이 위에 S펜으로 바로 작성하세요. 작성 완료를 누르면 필기를 합친 PDF 다운로드가 시작됩니다.</p>
       <div class="cards">
         <button data-doc="general">
           비지정후원금 기탁서
@@ -50,10 +50,11 @@
         <button id="prev">← 이전</button>
         <strong id="counter"></strong>
         <button id="next">다음 →</button>
-        <button id="save">PDF 저장</button>
+        <button id="save">PDF 다운로드</button>
       </div>
       <p class="hint" id="hint" role="status" aria-live="polite">PDF 위에 S펜으로 바로 작성하세요. 잘못 쓴 경우 '마지막 필기 취소'를 누르면 됩니다.</p>
-      <p class="draftStatus" id="draftStatus">작성 내용은 이 탭에 임시 저장되며, PDF 저장 또는 처음으로 이동하면 삭제됩니다.</p>
+      <p class="draftStatus" id="draftStatus">필기는 이 탭에 임시 저장됩니다. PDF 파일을 확인한 뒤 임시본을 지울 수 있습니다.</p>
+      <button id="confirmSaved" hidden>파일 확인 완료 · 임시본 삭제</button>
       <div id="paperWrap">
         <div id="paper">
           <canvas id="pdf"></canvas>
@@ -64,7 +65,7 @@
       <div class="bar">
         <button id="undo">마지막 필기 취소</button>
         <button id="clear">현재 페이지 필기 지우기</button>
-        <button id="save2">작성 완료 · PDF 저장</button>
+        <button id="save2">작성 완료 · PDF 다운로드</button>
       </div>
     </main>
 
