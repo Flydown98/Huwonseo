@@ -58,3 +58,16 @@
 #ink { touch-action: none; }
 
 #confirmSaved { margin-bottom: 8px; }
+
+#fieldHighlights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#fieldHighlights span {
+  position: absolute;
+  border-radius: 2px;
+  border: 1px solid #cc9a37a6;
+  background: #ffdc3b55;
+}

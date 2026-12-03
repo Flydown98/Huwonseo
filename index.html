@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-title" content="전자기탁서">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="stylesheet" href="interface.css">
-    <link rel="stylesheet" href="paper.css">
+    <link rel="stylesheet" href="writing.css">
   </head>
   <body>
     <header>
@@ -81,6 +81,7 @@
       <div id="paperWrap">
         <div id="paper">
           <canvas id="pdf"></canvas>
+          <div id="fieldHighlights" aria-hidden="true"></div>
           <canvas id="ink" aria-label="PDF 위에 S펜으로 직접 쓰는 영역"></canvas>
         </div>
       </div>
@@ -117,6 +118,6 @@
     <video id="video" autoplay playsinline muted hidden></video>
     <script src="./install.js" defer></script>
     <script src="./vendor/pdf-lib.min.js"></script>
-    <script type="module" src="paper.js"></script>
+    <script type="module" src="writing.js"></script>
   </body>
 </html>

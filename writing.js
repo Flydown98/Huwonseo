@@ -1,3 +1,4 @@
+import { DATE_COLOR, DATE_SIZE, FORM_LAYOUT, getWritingDate } from './form-layout.js';
 import * as pdfjs from './vendor/pdf.min.mjs';
 
 pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.mjs';
@@ -23,6 +24,7 @@ const ZOOM_LEVELS = [1, 1.5, 2];
 let zoomIndex = 0;
 
 let currentDoc = null;
+let writingDate = null;
 let parts = [];
 let pages = [];
 let marks = [];
@@ -66,6 +68,7 @@ function saveDraft() {
       doc: currentDoc,
       pageIndex,
       marks,
+      writingDate,
       savedAt: savedAt.toISOString(),
     }));
     setDraftStatus(`이 탭에 임시 저장됨 · ${savedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`);
@@ -104,6 +107,8 @@ function restoreDraftIfAvailable(doc) {
   }
 
   marks = draft.marks;
+  // Older drafts can already contain handwritten dates.
+  writingDate = /^\d{4}-\d{2}-\d{2}$/.test(draft.writingDate) ? draft.writingDate : null;
   pageIndex = Math.max(0, Math.min(Number(draft.pageIndex) || 0, pages.length - 1));
   dirty = true;
   setDraftStatus(`임시 저장본을 복구했습니다 · ${time}`);
@@ -118,6 +123,7 @@ async function openDoc(doc) {
 
   stopCamera();
   currentDoc = doc;
+  writingDate = getWritingDate();
   parts = [];
   pages = [];
   marks = [];
@@ -145,7 +151,9 @@ async function openDoc(doc) {
   $('workspace').hidden = false;
   $('home').hidden = false;
   await render();
-  toast('S펜으로 종이에 바로 쓰세요. 손가락으로 화면을 이동할 수 있습니다.');
+  toast(writingDate
+    ? `노란 칸에 S펜으로 쓰세요. 작성일 ${writingDate} · 입금(예정)일은 직접 작성`
+    : '노란 칸에 S펜으로 쓰세요. 이전 임시본의 날짜는 직접 확인해 주세요.');
 }
 
 async function render() {
@@ -168,8 +176,13 @@ async function render() {
   const preview = document.createElement('canvas');
   preview.width = viewport.width;
   preview.height = viewport.height;
-  await page.render({ canvasContext: preview.getContext('2d'), viewport }).promise;
+  const previewContext = preview.getContext('2d');
+  await page.render({ canvasContext: previewContext, viewport }).promise;
   if (sequence !== renderSequence || selectedIndex !== pageIndex || !currentDoc) return;
+
+  const layout = FORM_LAYOUT[selected.file]?.[selected.number - 1];
+  drawPreviewDates(previewContext, viewport.scale, layout?.dates);
+  showFieldHighlights(layout?.fields, baseViewport);
 
   pdfCanvas.width = inkCanvas.width = preview.width;
   pdfCanvas.height = inkCanvas.height = preview.height;
@@ -188,6 +201,57 @@ async function render() {
   $('zoomOut').disabled = zoomIndex === 0;
   $('zoomIn').disabled = zoomIndex === ZOOM_LEVELS.length - 1;
   $('zoomReset').textContent = zoomIndex ? `${ZOOM_LEVELS[zoomIndex] * 100}%` : '폭 맞춤';
+}
+
+function showFieldHighlights(fields = [], page) {
+  const highlights = fields.map(([left, top, right, bottom]) => {
+    const rect = document.createElement('span');
+    rect.style.left = `${left / page.width * 100}%`;
+    rect.style.top = `${top / page.height * 100}%`;
+    rect.style.width = `${(right - left) / page.width * 100}%`;
+    rect.style.height = `${(bottom - top) / page.height * 100}%`;
+    return rect;
+  });
+  $('fieldHighlights').replaceChildren(...highlights);
+}
+
+function drawPreviewDates(context, scale, dates = []) {
+  if (!writingDate || !dates.length) return;
+  const values = writingDate.split('-');
+  context.save();
+  context.scale(scale, scale);
+  context.font = `${DATE_SIZE}px Arial, sans-serif`;
+  context.textAlign = 'right';
+  for (const { ends, baseline, coverX } of dates) {
+    if (coverX !== undefined) {
+      context.fillStyle = '#fff';
+      context.fillRect(coverX, baseline - 8.5, 15, 10);
+    }
+    context.fillStyle = `rgb(${DATE_COLOR * 255} ${DATE_COLOR * 255} ${DATE_COLOR * 255})`;
+    ends.forEach((x, index) => context.fillText(values[index], x, baseline));
+  }
+  context.restore();
+}
+
+function drawSavedDates(page, font, rgb, dates = []) {
+  if (!writingDate || !dates.length) return;
+  const values = writingDate.split('-');
+  for (const { ends, baseline, coverX } of dates) {
+    const y = page.getHeight() - baseline;
+    if (coverX !== undefined) {
+      page.drawRectangle({ x: coverX, y: y - 1.5, width: 15, height: 10, color: rgb(1, 1, 1) });
+    }
+    ends.forEach((end, index) => {
+      const text = values[index];
+      page.drawText(text, {
+        x: end - font.widthOfTextAtSize(text, DATE_SIZE),
+        y,
+        size: DATE_SIZE,
+        font,
+        color: rgb(DATE_COLOR, DATE_COLOR, DATE_COLOR),
+      });
+    });
+  }
 }
 
 async function changeZoom(index) {
@@ -473,8 +537,9 @@ async function save() {
   try {
     if (!window.PDFLib) throw new Error('PDF 생성 라이브러리를 불러오지 못했습니다.');
     if (cameraEnabled) await snap();
-    const { PDFDocument, rgb } = window.PDFLib;
+    const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
     const output = await PDFDocument.create();
+    const dateFont = writingDate ? await output.embedFont(StandardFonts.Helvetica) : null;
     let outputPageIndex = 0;
 
     for (const part of parts) {
@@ -485,6 +550,8 @@ async function save() {
         output.addPage(outputPage);
         const { width, height } = outputPage.getSize();
         const pageMarks = marks[outputPageIndex] || [];
+        const { file, number } = pages[outputPageIndex];
+        drawSavedDates(outputPage, dateFont, rgb, FORM_LAYOUT[file]?.[number - 1]?.dates);
 
         for (const mark of pageMarks) {
           if (mark.type === 'stroke') {
