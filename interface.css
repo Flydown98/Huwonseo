@@ -167,7 +167,6 @@ main {
 
 #save,
 #save2,
-#padDone,
 #withCamera {
   border-color: #134639;
   background: #134639;
@@ -209,8 +208,7 @@ main {
   display: block;
 }
 
-#ink,
-#guides {
+#ink {
   position: absolute;
   inset: 0;
 }
@@ -219,34 +217,6 @@ main {
   cursor: crosshair;
   pointer-events: auto;
   touch-action: pan-y pinch-zoom;
-}
-
-#guides {
-  pointer-events: none;
-}
-
-.guide {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 0;
-  padding: 2px;
-  border: 2px dashed #c98a00;
-  border-radius: 5px;
-  background: #ffe16e55;
-  color: #593b00;
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1.2;
-  text-align: center;
-  pointer-events: auto;
-}
-
-.guide.done {
-  border: 1px solid #358257;
-  background: #dff2e4cc;
-  color: #174d2b;
 }
 
 dialog {
@@ -265,16 +235,6 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-#pad {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 2px solid #8fa49a;
-  border-radius: 8px;
-  background: #fff;
-  touch-action: none;
 }
 
 #consent {

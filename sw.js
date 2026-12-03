@@ -1,9 +1,10 @@
-const CACHE = 'huwonseo-v8';
+const CACHE = 'huwonseo-v10';
 const CORE = [
   './',
   './index.html',
-  './app.js',
+  './paper.js',
   './interface.css',
+  './paper.css',
   './install.js',
   './manifest.webmanifest',
   './icons/icon-192.png',

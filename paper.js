@@ -19,54 +19,14 @@ const DOC_NAMES = {
   cms: '비지정후원금_CMS',
 };
 
-// 안내 영역은 PDF 너비와 높이에 대한 백분율입니다.
-const GUIDE = {
-  general: [
-    [20, 9.4, 29, 2.8, '기부자 성명'],
-    [66, 9.4, 28, 2.8, '사업자번호/주민번호'],
-    [20, 17, 74, 2.1, '주소'],
-    [20, 19.2, 29, 3.4, '대표자'],
-    [66, 19.2, 28, 3.4, '담당자/연락처'],
-    [20, 22.7, 29, 3.6, '기탁구분'],
-    [66, 22.7, 28, 3.6, '이메일'],
-    [20, 26.4, 17, 2, '기부금액'],
-    [49.5, 26.4, 16, 2, '입금일'],
-    [76, 26.4, 18, 2, '입금자명'],
-    [48, 29.3, 46, 4.8, '날짜 및 서명'],
-    [59, 57.1, 35, 2.4, '개인정보 동의 선택'],
-    [59, 67.8, 35, 2.4, '제3자 제공 동의 선택'],
-    [59, 77.2, 35, 2.4, '고유식별번호 동의 선택'],
-    [59, 86.6, 35, 2.4, '고유식별번호 제공 동의 선택'],
-    [40, 92.2, 54, 3.6, '최종 서명'],
-  ],
-  designated: [
-    [20, 9.4, 29, 2.8, '기부자 성명'],
-    [66, 9.4, 28, 2.8, '사업자번호/주민번호'],
-    [20, 17, 74, 2.1, '주소'],
-    [20, 19.2, 29, 3.3, '대표자'],
-    [66, 19.2, 28, 3.3, '담당자/연락처'],
-    [20, 22.6, 74, 5.1, '후원금 사용 방법'],
-    [20, 27.9, 17, 2, '기부금액'],
-    [49.5, 27.9, 16, 2, '입금일'],
-    [76, 27.9, 18, 2, '입금자명'],
-    [48, 30.1, 46, 4.2, '날짜 및 서명'],
-    [59, 57.1, 35, 2.4, '개인정보 동의 선택'],
-    [59, 67.8, 35, 2.4, '제3자 제공 동의 선택'],
-    [59, 77.2, 35, 2.4, '고유식별번호 동의 선택'],
-    [59, 86.6, 35, 2.4, '고유식별번호 제공 동의 선택'],
-    [40, 92.2, 54, 3.6, '최종 서명'],
-  ],
-};
+const ZOOM_LEVELS = [1, 1.5, 2];
+let zoomIndex = 0;
 
 let currentDoc = null;
 let parts = [];
 let pages = [];
 let marks = [];
 let pageIndex = 0;
-let activeField = null;
-let strokes = [];
-let workingStroke = null;
-let activePointerId = null;
 let stream = null;
 let cameraEnabled = false;
 let photos = [];
@@ -76,9 +36,8 @@ let renderSequence = 0;
 let inkPointerId = null;
 let inkStroke = null;
 let renderedPageIndex = null;
-
-const pad = $('pad');
-const padContext = pad.getContext('2d');
+let renderedPaperWidth = 0;
+let touchPan = null;
 
 function toast(message) {
   $('hint').textContent = message;
@@ -86,14 +45,6 @@ function toast(message) {
 
 function markCount() {
   return marks.reduce((sum, pageMarks) => sum + pageMarks.length, 0);
-}
-
-function currentPageLabel() {
-  const file = pages[pageIndex]?.file;
-  if (file === 'designated.pdf') return 'designated';
-  if (file === 'goods.pdf') return 'goods';
-  if (file === 'cms.pdf') return 'cms';
-  return 'general';
 }
 
 function setDraftStatus(message) {
@@ -171,6 +122,8 @@ async function openDoc(doc) {
   pages = [];
   marks = [];
   pageIndex = 0;
+  zoomIndex = 0;
+  $('paperWrap').scrollLeft = 0;
   photos = [];
   dirty = false;
 
@@ -192,7 +145,7 @@ async function openDoc(doc) {
   $('workspace').hidden = false;
   $('home').hidden = false;
   await render();
-  toast('PDF 위에 S펜으로 바로 작성하세요. 손가락 터치는 필기로 입력되지 않습니다.');
+  toast('S펜으로 종이에 바로 쓰세요. 손가락으로 화면을 이동할 수 있습니다.');
 }
 
 async function render() {
@@ -204,9 +157,11 @@ async function render() {
   const selected = pages[selectedIndex];
   const page = await selected.pdf.getPage(selected.number);
   const baseViewport = page.getViewport({ scale: 1 });
-  const maxWidth = Math.min(window.innerWidth - 40, 1020);
-  const scale = Math.min(1.65, maxWidth / baseViewport.width);
-  const viewport = page.getViewport({ scale });
+  const maxWidth = Math.min($('paperWrap').clientWidth, 1100);
+  const displayScale = maxWidth / baseViewport.width * ZOOM_LEVELS[zoomIndex];
+  const size = page.getViewport({ scale: displayScale });
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  const viewport = page.getViewport({ scale: displayScale * pixelRatio });
   const pdfCanvas = $('pdf');
   const inkCanvas = $('ink');
 
@@ -219,19 +174,45 @@ async function render() {
   pdfCanvas.width = inkCanvas.width = preview.width;
   pdfCanvas.height = inkCanvas.height = preview.height;
   pdfCanvas.getContext('2d').drawImage(preview, 0, 0);
-  $('paper').style.width = `${preview.width}px`;
-  $('paper').style.height = `${preview.height}px`;
+  $('paper').style.width = `${size.width}px`;
+  $('paper').style.height = `${size.height}px`;
 
   await drawMarks(selectedIndex, sequence);
   if (sequence !== renderSequence || selectedIndex !== pageIndex || !currentDoc) return;
   renderedPageIndex = selectedIndex;
-  $('counter').textContent = `${pageIndex + 1} / ${pages.length} · ${selected.file}`;
+  renderedPaperWidth = maxWidth;
+  $('counter').textContent = `${pageIndex + 1} / ${pages.length}`;
   $('prev').disabled = pageIndex === 0;
   $('next').disabled = pageIndex === pages.length - 1;
 
-  const guideLayer = $('guides');
-  guideLayer.replaceChildren();
+  $('zoomOut').disabled = zoomIndex === 0;
+  $('zoomIn').disabled = zoomIndex === ZOOM_LEVELS.length - 1;
+  $('zoomReset').textContent = zoomIndex ? `${ZOOM_LEVELS[zoomIndex] * 100}%` : '폭 맞춤';
 }
+
+async function changeZoom(index) {
+  if (busy || inkPointerId !== null || renderedPageIndex !== pageIndex) return;
+  if (index < 0 || index >= ZOOM_LEVELS.length || index === zoomIndex) return;
+
+  const wrapper = $('paperWrap');
+  const paper = $('paper');
+  const oldWidth = paper.offsetWidth;
+  const paperTop = paper.getBoundingClientRect().top;
+  const toolbarBottom = $('writeTools').getBoundingClientRect().bottom;
+  const visibleOffset = Math.max(0, toolbarBottom - paperTop);
+  const horizontalCenter = (wrapper.scrollLeft + wrapper.clientWidth / 2) / oldWidth;
+
+  zoomIndex = index;
+  await render();
+  if (renderedPageIndex !== pageIndex) return;
+  const ratio = paper.offsetWidth / oldWidth;
+  wrapper.scrollLeft = horizontalCenter * paper.offsetWidth - wrapper.clientWidth / 2;
+  if (visibleOffset) window.scrollBy(0, visibleOffset * (ratio - 1));
+}
+
+$('zoomOut').onclick = () => changeZoom(zoomIndex - 1).catch(console.error);
+$('zoomIn').onclick = () => changeZoom(zoomIndex + 1).catch(console.error);
+$('zoomReset').onclick = () => changeZoom(0).catch(console.error);
 
 function loadImage(source) {
   return new Promise((resolve, reject) => {
@@ -296,9 +277,16 @@ function inkPoint(event) {
 
 $('ink').addEventListener('pointerdown', (event) => {
   if (busy || renderedPageIndex !== pageIndex || inkPointerId !== null) return;
-  if (event.pointerType === 'touch') return;
+  if (event.pointerType === 'touch') {
+    if (event.isPrimary) {
+      touchPan = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+    return;
+  }
   if (event.pointerType === 'mouse' && event.button !== 0) return;
+
   event.preventDefault();
+  touchPan = null;
   inkPointerId = event.pointerId;
   $('ink').setPointerCapture?.(event.pointerId);
   inkStroke = { type: 'stroke', width: 0.0024, points: [inkPoint(event)] };
@@ -320,6 +308,13 @@ function extendInkStroke(events) {
 }
 
 $('ink').addEventListener('pointermove', (event) => {
+  if (event.pointerId === touchPan?.id) {
+    $('paperWrap').scrollLeft += touchPan.x - event.clientX;
+    window.scrollBy(0, touchPan.y - event.clientY);
+    touchPan.x = event.clientX;
+    touchPan.y = event.clientY;
+    return;
+  }
   if (event.pointerId !== inkPointerId || !inkStroke) return;
   event.preventDefault();
   const events = event.getCoalescedEvents?.();
@@ -327,11 +322,13 @@ $('ink').addEventListener('pointermove', (event) => {
 });
 
 function finishInkStroke(event) {
+  if (event.pointerId === touchPan?.id) touchPan = null;
   if (event.pointerId !== inkPointerId) return;
   if (event.type === 'pointerup') extendInkStroke([event]);
   inkPointerId = null;
   inkStroke = null;
   markEdited();
+  schedulePaperResize();
 }
 
 function markEdited() {
@@ -344,151 +341,13 @@ $('ink').addEventListener('pointerup', finishInkStroke);
 $('ink').addEventListener('pointercancel', finishInkStroke);
 $('ink').addEventListener('lostpointercapture', finishInkStroke);
 
-function editField(field) {
-  activeField = field;
-  strokes = [];
-  workingStroke = null;
-  activePointerId = null;
-  $('fieldName').textContent = field.name;
-  padContext.clearRect(0, 0, pad.width, pad.height);
-  $('writeDialog').showModal();
-}
-
-function point(event) {
-  const rect = pad.getBoundingClientRect();
-  return [
-    Math.max(0, Math.min(pad.width, (event.clientX - rect.left) * pad.width / rect.width)),
-    Math.max(0, Math.min(pad.height, (event.clientY - rect.top) * pad.height / rect.height)),
-  ];
-}
-
-function redrawPad() {
-  padContext.clearRect(0, 0, pad.width, pad.height);
-  padContext.strokeStyle = '#151515';
-  padContext.lineWidth = 3.4;
-  padContext.lineCap = 'round';
-  padContext.lineJoin = 'round';
-
-  for (const stroke of strokes) {
-    padContext.beginPath();
-    stroke.forEach(([x, y], index) => {
-      if (index) padContext.lineTo(x, y);
-      else padContext.moveTo(x, y);
-    });
-    if (stroke.length === 1) padContext.lineTo(stroke[0][0] + 0.1, stroke[0][1] + 0.1);
-    padContext.stroke();
-  }
-}
-
-pad.addEventListener('pointerdown', (event) => {
-  if (event.pointerType === 'touch' || activePointerId !== null) return;
-  if (event.pointerType === 'mouse' && event.button !== 0) return;
-  event.preventDefault();
-  activePointerId = event.pointerId;
-  pad.setPointerCapture?.(event.pointerId);
-  workingStroke = [point(event)];
-  strokes.push(workingStroke);
-  redrawPad();
-});
-
-pad.addEventListener('pointermove', (event) => {
-  if (event.pointerId !== activePointerId || !workingStroke) return;
-  event.preventDefault();
-  const events = event.getCoalescedEvents?.() || [event];
-  for (const item of events) workingStroke.push(point(item));
-  redrawPad();
-});
-
-function endStroke(event) {
-  if (event.pointerId !== activePointerId) return;
-  event.preventDefault();
-  activePointerId = null;
-  workingStroke = null;
-}
-
-pad.addEventListener('pointerup', endStroke);
-pad.addEventListener('pointercancel', endStroke);
-pad.addEventListener('lostpointercapture', () => {
-  activePointerId = null;
-  workingStroke = null;
-});
-
-$('padUndo').onclick = () => {
-  strokes.pop();
-  redrawPad();
-};
-
-$('padClear').onclick = () => {
-  strokes = [];
-  redrawPad();
-};
-
-$('closeDialog').onclick = () => $('writeDialog').close();
-
-function trimmedData() {
-  const temporary = document.createElement('canvas');
-  temporary.width = pad.width;
-  temporary.height = pad.height;
-  const context = temporary.getContext('2d');
-  context.drawImage(pad, 0, 0);
-  const pixels = context.getImageData(0, 0, temporary.width, temporary.height).data;
-  let left = temporary.width;
-  let right = -1;
-  let top = temporary.height;
-  let bottom = -1;
-
-  for (let y = 0; y < temporary.height; y += 1) {
-    for (let x = 0; x < temporary.width; x += 1) {
-      if (pixels[(y * temporary.width + x) * 4 + 3]) {
-        left = Math.min(left, x);
-        right = Math.max(right, x);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y);
-      }
-    }
-  }
-
-  if (right < left) return null;
-  const output = document.createElement('canvas');
-  output.width = right - left + 17;
-  output.height = bottom - top + 17;
-  output.getContext('2d').drawImage(
-    temporary,
-    left,
-    top,
-    right - left + 1,
-    bottom - top + 1,
-    8,
-    8,
-    right - left + 1,
-    bottom - top + 1,
-  );
-  return output.toDataURL('image/png');
-}
-
-$('padDone').onclick = async () => {
-  const data = trimmedData();
-  if (!data) {
-    alert('자필 내용을 작성해 주세요.');
-    return;
-  }
-
-  if (activeField.guide >= 0) {
-    marks[pageIndex] = marks[pageIndex].filter((mark) => mark.guide !== activeField.guide);
-  }
-  marks[pageIndex].push({ ...activeField, data, page: pageIndex });
-  markEdited();
-  $('writeDialog').close();
-  await render();
-  if (cameraEnabled && photos.length === 0) await snap();
-};
-
 $('prev').onclick = async () => {
   if (busy || inkPointerId !== null) return;
   if (pageIndex <= 0) return;
   pageIndex -= 1;
   saveDraft();
   await render();
+  $('workspace').scrollIntoView({ block: 'start' });
 };
 
 $('next').onclick = async () => {
@@ -497,6 +356,7 @@ $('next').onclick = async () => {
   pageIndex += 1;
   saveDraft();
   await render();
+  $('workspace').scrollIntoView({ block: 'start' });
 };
 
 $('undo').onclick = async () => {
@@ -740,13 +600,16 @@ document.querySelectorAll('[data-doc]').forEach((button) => {
 });
 
 let resizeTimer;
-window.addEventListener('resize', () => {
+function schedulePaperResize() {
   if ($('workspace').hidden) return;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (inkPointerId === null) render().catch(console.error);
+    const width = Math.min($('paperWrap').clientWidth, 1100);
+    if (inkPointerId === null && width !== renderedPaperWidth) render().catch(console.error);
   }, 150);
-});
+}
+
+window.addEventListener('resize', schedulePaperResize);
 
 window.addEventListener('beforeunload', (event) => {
   if (!dirty) return;
