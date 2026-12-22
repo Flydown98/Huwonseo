@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>후원에 감사드립니다 | 남양주시장애인복지관</title>
+<style>
+body {margin:0;background:#fff7e9}
+video {position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:center/contain no-repeat url(panel.png)}
+button {position:fixed;bottom:4%;left:50%;transform:translateX(-50%);border:none;padding:14px 24px;border-radius:32px;background:#174d45;color:white;font-size:18px}
+</style>
+<video muted autoplay loop playsinline poster="panel.png" src="panel.mp4" aria-label="따뜻한 후원에 진심으로 감사드립니다. 보내주신 마음이 이웃의 일상에 힘이 됩니다. 남양주시장애인복지관"></video>
+<button hidden>재생하기</button>
+<script>
+const film = document.querySelector('video');
+const play = document.querySelector('button');
+let lock;
+async function resume() {
+  if (document.hidden) return;
+  film.play().catch(() => { play.hidden = false; });
+  if ('wakeLock' in navigator && (!lock || lock.released)) {
+    try { lock = await navigator.wakeLock.request('screen'); }
+    catch { /* Power saving mode may prevent screen locking. */ }
+  }
+}
+film.onplaying = () => { play.hidden = true; };
+film.onpause = () => { if (!document.hidden) play.hidden = false; };
+document.addEventListener('visibilitychange', resume);
+window.addEventListener('pageshow', resume);
+document.addEventListener('click', () => {
+  resume();
+  if (!document.fullscreenElement && document.fullscreenEnabled)
+    document.documentElement.requestFullscreen().catch(() => {});
+});
+</script>
+</html>
